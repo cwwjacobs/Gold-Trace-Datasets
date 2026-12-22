@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -107,13 +108,18 @@ def _verify_hallmark() -> dict[str, Any]:
     return payload
 
 
+def _local_only(path: Path) -> bool:
+    rel = path.relative_to(REPO_ROOT)
+    return rel.parts[0] in {".git", ".venv", ".pytest_cache"} or "__pycache__" in rel.parts
+
+
 def _verify_boundary_paths() -> None:
     for rel in FORBIDDEN_PATHS:
         target = REPO_ROOT / rel
         if target.exists():
             raise AssertionError(f"forbidden private path present in public repo: {rel}")
     for env_file in REPO_ROOT.rglob(".env*"):
-        if ".git" in env_file.parts:
+        if _local_only(env_file):
             continue
         if env_file.name != ".env.example":
             raise AssertionError(
@@ -128,7 +134,7 @@ def _scan_text_files() -> dict[str, Any]:
         if not path.is_file():
             continue
         rel = path.relative_to(REPO_ROOT)
-        if ".git" in rel.parts or "__pycache__" in rel.parts:
+        if _local_only(path):
             continue
         raw = path.read_bytes()
         if b"\x00" in raw:
@@ -161,6 +167,45 @@ def _parse_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+LABELS = {
+    "policy-gate-public-v1": ("policy-shall-gate-v1", {"allow", "human_gate", "deny"}),
+    "tool-contract-public-v1": ("tool-contract-v1", {"valid", "malformed", "over_scope", "denied"}),
+}
+
+
+def preview_id(inputs: dict) -> str:
+    canonical = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
+    return "sample-" + hashlib.sha256(canonical).hexdigest()[:16]
+
+
+def _check_preview(pack: str, rows: list[dict]) -> None:
+    if pack in LABELS:
+        task, allowed = LABELS[pack]
+        if len(rows) != 8 or len({row["id"] for row in rows}) != 8:
+            raise AssertionError(f"{pack} requires eight distinct examples")
+        for row in rows:
+            label = row["target"]["label"]
+            if (label not in allowed or label != row["rubric_trace"]["assigned_label"]
+                    or row["task"] != task or row["input"]["rubric_version"] != task
+                    or row["rubric_trace"]["rubric_version"] != task
+                    or row["public_safe"] is not True or row["split"] != "preview"
+                    or row["id"] != preview_id(row["input"])):
+                raise AssertionError(f"Inconsistent public label or metadata for {pack}")
+    elif pack == "cyber-defense-public-v1":
+        receipt = json.loads((REPO_ROOT / "previews" / pack / "SPLIT_RECEIPT.json").read_text())
+        if (len(rows) != 10 or len({r["family"] for r in rows}) != len(rows)
+                or sorted(r["source_id"] for r in rows) != sorted(receipt["public_source_ids"])
+                or len({r["source_id"] for r in rows}) != len(rows)):
+            raise AssertionError("Cyber preview does not match its split receipt")
+        for split in ("train", "validation"):
+            if sum(r["split"] == split for r in rows) != receipt[split + "_rows"]:
+                raise AssertionError("Unexpected split size")
+        for row in rows:
+            seen = row["trajectory"][-1]["observed_event_ids_before"]
+            if not set(row["final_report"]["evidence_event_ids"]).issubset(seen):
+                raise AssertionError("Report cites an unobserved event")
+
+
 def _verify_previews_and_samples() -> dict[str, Any]:
     for pack_name in EXPECTED_PREVIEW_DIRS:
         pack_dir = REPO_ROOT / "previews" / pack_name
@@ -173,6 +218,7 @@ def _verify_previews_and_samples() -> dict[str, Any]:
     for jsonl_path in sorted((REPO_ROOT / "previews").glob("*/*.jsonl")):
         rows = _parse_jsonl(jsonl_path)
         rel = jsonl_path.relative_to(REPO_ROOT).as_posix()
+        _check_preview(jsonl_path.parent.name, rows)
         preview_counts[rel] = len(rows)
         if jsonl_path.parent.name == "cyber-defense-public-v1":
             for idx, row in enumerate(rows, 1):
