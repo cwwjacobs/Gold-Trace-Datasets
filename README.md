@@ -34,3 +34,9 @@ PYTHONDONTWRITEBYTECODE=1 python3 scripts/verify_public_samples.py
 
 - Repository code and `hallmark/` are licensed under Apache-2.0 (see [`LICENSE`](LICENSE) and [`hallmark/LICENSE`](hallmark/LICENSE)).
 - `previews/cyber-defense-public-v1/` is licensed under `CDLA-Permissive-2.0` (see [`previews/cyber-defense-public-v1/LICENSE.md`](previews/cyber-defense-public-v1/LICENSE.md)).
+
+## Using the previews
+
+The two eight-row previews use identifiers derived from the input alone. Their IDs changed in this release. The input, answer and rubric fields are unchanged. Supply only the `input` object to a model and retain the target and rubric separately for evaluation. All these examples and their answers are already public.
+
+The verifier checks allowed labels, agreement with rubric traces, input IDs and the cyber-defense split receipt. It also checks that each final report cites events already observed. The upstream label-generation rules and source manifests are outside this release. Run the verifier on the exact release export before distribution. Local virtual environments and test caches are excluded from the working-copy scan.
